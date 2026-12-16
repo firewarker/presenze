@@ -885,7 +885,7 @@ function scFerie(){
       +'<div style="text-align:right"><div class="cond" style="font-weight:700;font-size:1.3rem;color:'+(disp!=null&&disp<0?ctx('#C8102E'):ctx('#1F5C99'))+';line-height:1">'+(disp==null?'…':disp)+'</div><div class="rs">da godere</div></div></div>';
   }).join('');
   return periodControls()
-    +'<div class="note" style="margin-top:0">Il prospetto da inviare al Capo Turno (entro il 20 per il mese successivo) mostra le giornate di servizio, i <b>salti (R)</b> e le <b>ferie (L)</b>. Le ferie si segnano nel Prospetto mensile con <b>L</b>.</div>'
+    +'<div class="note" style="margin-top:0">Il prospetto da inviare al Capo Turno (entro il 20 per il mese successivo) mostra le giornate di servizio, i <b>salti (R)</b>, le <b>ferie (L)</b> e <b>tutti gli altri codici</b> inseriti nel Prospetto mensile (104, congedo parentale, malattia, sostituzioni\u2026), con la legenda e l\u2019elenco per persona. Le ferie si segnano nel Prospetto mensile con <b>L</b>.</div>'
     +'<div class="sec-h"><span class="eyebrow">Saldi ferie '+Y+'</span></div>'+(rows||'<div class="rs">Nessuna persona in servizio.</div>')
     +'<div class="cap" style="text-align:left">Da godere = spettanti '+Y+' + residue '+(Y-1)+' − godute '+Y+'. Le residue si calcolano da sole dall’anno prima; puoi correggerle a mano in Impostazioni.</div>'
     +'<div class="two mt"><button class="btn btn-fire" onclick="askSigner(\'ferie\',null,\'save\')">'+ICONS.sun+' Genera PDF prospetto ferie</button><button class="btn btn-steel" onclick="askSigner(\'ferie\',null,\'mail\')">'+ICONS.mail+' Invia per email</button></div>';
@@ -1568,6 +1568,20 @@ function pdfPresenze(day,signer){
      body:'in allegato il prospetto presenze del Turno '+S.turno+' di '+dlab+' (servizio '+(du.tipo==='G'?'diurno 08:00-20:00':'notturno 20:00-08:00')+').'});
 }
 
+// Cella del PDF ferie: come nel Prospetto mensile (RS, poi R di salto, poi qualsiasi codice inserito);
+// vuoto o "P" = presente (casella vuota).
+function ferieCellPdf(p,c){
+  const code=cellCode(p.id,c.day);
+  if(code==='RS') return 'RS';
+  if(effPos(p)===c.salto) return 'R';
+  if(!code || code==='P') return '';
+  return String(code);
+}
+function ferieCodeName(k){
+  if(k==='L') return 'ferie';
+  if(k==='RS') return 'rientro in straordinario';
+  return codeDef(k) ? codeLabel(k).toLowerCase() : 'codice eliminato dalle impostazioni';
+}
 function pdfFerie(signer){
   const {jsPDF}=window.jspdf; const doc=new jsPDF('l','mm','a4'); const W=297;
   pdfHeader(doc,'PROSPETTO MENSILE - RICHIESTA FERIE - TURNO '+S.turno, SEDE+'  -  '+MESI[S.month-1]+' '+S.year+'  -  da inviare al Capo Turno entro il 20 del mese precedente',W);
@@ -1577,7 +1591,7 @@ function pdfFerie(signer){
             ['Personale'].concat(wd.map(c=>c.day+'\n'+WDS[c.wd]+'\n'+c.tipo))];
   let body=[], cellMeta={};
   people.forEach((p,ri)=>{ let row=[p.q+' '+nomeBreve(p)];
-    wd.forEach((c,ci)=>{ const code=cellCode(p.id,c.day), isR=(effPos(p)===c.salto); const show=(code==='RS')?'RS':(isR?'R':(code==='L'?'L':'')); row.push(show); cellMeta[ri+'_'+(ci+1)]=show; }); body.push(row); });
+    wd.forEach((c,ci)=>{ const show=ferieCellPdf(p,c); row.push(show); cellMeta[ri+'_'+(ci+1)]=show; }); body.push(row); });
   doc.autoTable({ startY:38, head:head, body:body, theme:'grid',
     styles:{font:'helvetica',fontSize:8,halign:'center',valign:'middle',cellPadding:1,lineColor:[154,160,168],lineWidth:0.2,textColor:[16,21,30]},
     headStyles:{fillColor:[239,240,236],textColor:[16,21,30],fontStyle:'bold',halign:'center',fontSize:7.5},
@@ -1585,18 +1599,34 @@ function pdfFerie(signer){
     didParseCell:function(d){ if(d.section==='head' && d.row.index===0){ d.cell.styles.fillColor=[29,48,80]; d.cell.styles.textColor=[255,255,255]; d.cell.styles.fontSize=7.5; }
       if(d.section==='body' && d.column.index>0){ const v=cellMeta[d.row.index+'_'+d.column.index];
       if(v==='R'){ d.cell.styles.fillColor=[237,239,234]; }
-      else if(v==='L'){ d.cell.styles.fillColor=[227,236,247]; d.cell.styles.textColor=[31,92,153]; }
       else if(v==='RS'){ d.cell.styles.fillColor=[250,241,214]; d.cell.styles.textColor=[135,98,0]; }
+      else if(v){ const cc=codeDef(v); d.cell.styles.fillColor=cc?hexRGB(cc[1]):[237,239,234]; d.cell.styles.textColor=cc?hexRGB(cc[2]):[107,114,128]; if(v.length>3) d.cell.styles.fontSize=6.5; }
       d.cell.styles.fontStyle='bold'; } } });
   let y=doc.lastAutoTable.finalY+7;
+  const H=doc.internal.pageSize.getHeight();
+  const room=n=>{ if(y+n>H-10){ doc.addPage(); y=20; } };
+  // codici presenti nel mese (nell'ordine in cui compaiono), per legenda ed elenco
+  const used=[]; body.forEach((row,ri)=>wd.forEach((c,ci)=>{ const v=cellMeta[ri+'_'+(ci+1)]; if(v && v!=='R' && v!=='RS' && used.indexOf(v)<0) used.push(v); }));
+  const legend=['vuoto = presente','R = salto turno','RS = rientro in straordinario']
+    .concat(used.map(k=>k+' = '+ferieCodeName(k)))
+    .concat(['G = diurno 08-20','N = notturno 20-08']);
   doc.setFontSize(8); doc.setTextColor(91,99,110); doc.setFont('helvetica','normal');
-  doc.text('L = ferie     R = salto turno     RS = rientro in straordinario     G = diurno 08-20     N = notturno 20-08',16,y); y+=6;
-  doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(16,21,30); doc.text('FERIE RICHIESTE PER IL MESE',16,y); y+=5;
+  { const lg=doc.splitTextToSize(legend.join('     '),W-32); room(4*lg.length+2); doc.text(lg,16,y); y+=4*lg.length+2; }
+  const elenco=(title,items,empty,perLine)=>{
+    room(12); doc.setFont('helvetica','bold'); doc.setFontSize(9); doc.setTextColor(16,21,30); doc.text(title,16,y); y+=5;
+    doc.setFont('helvetica','normal'); doc.setFontSize(8.5);
+    const lines = !items.length ? [empty]
+      : (perLine ? [].concat.apply([],items.map(it=>doc.splitTextToSize(it,W-32))) : doc.splitTextToSize(items.join('     '),W-32));
+    lines.forEach(l=>{ room(5); doc.text(l,16,y); y+=4.4; }); y+=2;
+  };
   let fl=[]; people.forEach(p=>{ const ld=wd.filter(c=>cellCode(p.id,c.day)==='L').map(c=>c.day); if(ld.length) fl.push((p.cognome||'')+' '+(p.nome||'')+': '+ld.join('-')+' '+MESI[S.month-1]); });
-  doc.setFont('helvetica','normal'); doc.setFontSize(8.5);
-  const lines=doc.splitTextToSize(fl.length?fl.join('     '):'Nessuna richiesta.',W-32); doc.text(lines,16,y); y+=5*lines.length;
-  doc.setFontSize(8); doc.setTextColor(91,99,110); doc.text('Malattie, missioni e sostituzioni non sono riportate: vengono registrate durante il mese.',16,y);
-  pdfSign(doc,LUOGO+', '+MESI[S.month-1]+' '+S.year,W,y+12,signer);
+  elenco('FERIE RICHIESTE PER IL MESE',fl,'Nessuna richiesta.');
+  // tutti gli altri codici inseriti (104, congedo parentale, malattia, sostituzioni...), raggruppati per persona
+  let ol=[]; people.forEach(p=>{ const by={}, ord=[];
+    wd.forEach(c=>{ const v=ferieCellPdf(p,c); if(!v || v==='L' || v==='R') return; if(!by[v]){ by[v]=[]; ord.push(v); } by[v].push(c.day); });
+    if(ord.length) ol.push((p.cognome||'')+' '+(p.nome||'')+': '+ord.map(k=>k+' ('+ferieCodeName(k)+') '+by[k].join('-')).join('; ')); });
+  elenco('ALTRI CODICI INSERITI NEL MESE',ol,'Nessuno.',true);
+  pdfSign(doc,LUOGO+', '+MESI[S.month-1]+' '+S.year,W,y+8,signer);
   outPdf(doc,'prospetto_ferie_'+S.turno+'_'+S.year+'-'+String(S.month).padStart(2,'0')+'.pdf',
     {kind:'ferie', subject:'Prospetto mensile e richiesta ferie Turno '+S.turno+' \u2013 '+MESI[S.month-1]+' '+S.year,
      body:'in allegato il prospetto mensile con la richiesta ferie del Turno '+S.turno+' per il mese di '+MESI[S.month-1]+' '+S.year+'.'});
